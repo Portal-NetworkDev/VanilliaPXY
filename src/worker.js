@@ -42,13 +42,12 @@ function canRewrite(headers) {
 function proxyEndpoint(request) {
   return new URL(endpoint, new URL(request.url).origin).href;
 }
-function proxiedRedirect(location, base, request) {
+function proxiedRedirect(location, base, request, redirects) {
+  if (redirects >= maxRedirects) return null;
   const absolute = new URL(location, base);
   const destination = new URL(endpoint, new URL(request.url).origin);
   destination.searchParams.set("url", absolute.href);
-  const requestUrl = new URL(request.url);
-  const redirects = Number(requestUrl.searchParams.get("__vanillia_redirects")) || 0;
-  if (redirects < maxRedirects) destination.searchParams.set("__vanillia_redirects", String(redirects + 1));
+  destination.searchParams.set("__vanillia_redirects", String(redirects + 1));
   return destination.href;
 }
 async function readBody(response) {
@@ -79,7 +78,9 @@ async function proxyRequest(request, target, redirects = 0) {
     if (location) {
       const redirect = await validateRedirect(location, target);
       if (!redirect) return errorResponse(403, "Redirect target is not allowed");
-      headersOut.location = proxiedRedirect(location, target, request);
+      const nextLocation = proxiedRedirect(location, target, request, redirects);
+      if (!nextLocation) return errorResponse(508, "Too many redirects");
+      headersOut.location = nextLocation;
     }
     if (!rewrittenResponse || [204, 304].includes(upstream.status)) {
       return new Response(upstream.body, { status: upstream.status, headers: responseHeadersInit(headersOut) });
