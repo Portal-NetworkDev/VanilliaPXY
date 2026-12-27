@@ -72,7 +72,7 @@ function valuesOf(pairs, name) {
 
 async function readAll(body, limit) {
   if (!body) return new Uint8Array(0);
-  if (body instanceof Uint8Array) return body.length > limit ? null : body;
+  if (body instanceof Uint8Array) return body.length > limit ? { passthrough: body } : body;
   const chunks = [];
   let size = 0;
   const iterator = body[Symbol.asyncIterator]();
@@ -82,8 +82,16 @@ async function readAll(body, limit) {
     const chunk = step.value instanceof Uint8Array ? step.value : new Uint8Array(step.value);
     size += chunk.length;
     if (size > limit) {
-      if (iterator.return) await iterator.return();
-      return null;
+      async function* replay() {
+        for (const buffered of chunks) yield buffered;
+        yield chunk;
+        for (;;) {
+          const next = await iterator.next();
+          if (next.done) return;
+          yield next.value instanceof Uint8Array ? next.value : new Uint8Array(next.value);
+        }
+      }
+      return { passthrough: replay() };
     }
     chunks.push(chunk);
   }
@@ -362,14 +370,23 @@ export function createProxy(options = {}) {
     }
 
     try {
-      const rawBytes = await readAll(upstreamResponse.body, maxRewriteSize);
+      const rewriteLimit = kind === "js" ? Math.min(maxRewriteSize, 512 * 1024) : maxRewriteSize;
+      const rawBytes = await readAll(upstreamResponse.body, rewriteLimit);
+      if (rawBytes?.passthrough) {
+        clearTimeout(timer);
+        const headersOut = translateHeaders(pairs, { target, prefix, rewritten: false, dropBody: false });
+        withCookies(headersOut, sessionCookie, mirrorCookies);
+        appendUniqueHeader(headersOut, "x-robots-tag", "noindex, nofollow, noarchive");
+        appendUniqueHeader(headersOut, "cross-origin-resource-policy", "cross-origin");
+        return { status, headers: headersOut, body: rawBytes.passthrough };
+      }
       if (!rawBytes) return textResponse(413, "Response exceeds rewrite limit");
 
       const encoding = headerValue(pairs, "content-encoding").toLowerCase().trim();
       let decodedBytes = rawBytes;
       if (encoding && encoding !== "identity") {
         try {
-          decodedBytes = await decodeBytes(rawBytes, encoding, maxRewriteSize);
+          decodedBytes = await decodeBytes(rawBytes, encoding, rewriteLimit);
         } catch {
           const headersOut = translateHeaders(pairs, { target, prefix, rewritten: false, dropBody: false });
           withCookies(headersOut, sessionCookie, mirrorCookies);
@@ -378,7 +395,7 @@ export function createProxy(options = {}) {
           return { status, headers: headersOut, body: rawBytes };
         }
       }
-      if (decodedBytes.length > maxRewriteSize) return textResponse(413, "Response exceeds rewrite limit");
+      if (decodedBytes.length > rewriteLimit) return textResponse(413, "Response exceeds rewrite limit");
 
       const text = decodeText(decodedBytes, contentType, kind === "html");
       const output = await rewriteBody(kind, text, target, dest);
