@@ -1,7 +1,9 @@
 import { createProxy } from "./core.js";
 import { CookieJar } from "./cookies.js";
+import { adblockEnabled } from "./adblock.js";
 
 const allowPrivate = typeof process !== "undefined" && process.env && process.env.ALLOW_PRIVATE_TARGETS === "true";
+const adBlock = adblockEnabled();
 const jar = new CookieJar();
 
 async function workerUpstream(url, { method, headers, body, signal }) {
@@ -31,6 +33,7 @@ const proxy = createProxy({
   lookup: null,
   allowPrivate,
   rewrite: true,
+  adBlock,
   timeout: 30000,
   maxRewriteSize: 64 * 1024 * 1024,
   endpoint: "/vanillia?url=",

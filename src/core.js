@@ -7,6 +7,7 @@ import { rewriteJsSource } from "./js.js";
 import { runtimeScript, workerRuntime } from "./runtime.js";
 import { serviceWorkerResponse } from "./service-worker.js";
 import { fetchSiteIcon } from "./icon.js";
+import { isAdUrl, adblockStyle, adblockResponse } from "./adblock.js";
 
 export const VERSION = "1.0.0";
 
@@ -197,6 +198,7 @@ export function createProxy(options = {}) {
   const swPath = options.swPath || "/service-worker.js";
   const wsPath = options.wsPath || "/ws";
   const forwardLength = options.forwardLength !== false;
+  const adBlock = options.adBlock !== false;
   const mount = mountPath(options.endpoint || options.mount || "/vanillia");
   const prefix = prefixFor(mount);
   const validation = { allowPrivate, lookup };
@@ -246,7 +248,7 @@ export function createProxy(options = {}) {
         origin: target.origin,
         workerBootstrap: workerRuntime(bootstrapBase, prefix, wsPath)
       };
-      return runtimeScript(cfg);
+      return runtimeScript(cfg) + (adBlock ? adblockStyle() : "");
     };
   }
 
@@ -273,6 +275,13 @@ export function createProxy(options = {}) {
   }
 
   async function proxyRequest(request, reqUrl, targetHref, session, options = {}) {
+    if (adBlock) {
+      let adTarget = null;
+      try {
+        adTarget = new URL(targetHref);
+      } catch {}
+      if (adTarget && isAdUrl(adTarget, { navigation: headerText(request.headers || {}, "sec-fetch-dest").toLowerCase() === "document" })) return adblockResponse(request);
+    }
     const target = await validateTarget(targetHref, validation);
     if (!target) return textResponse(403, "Target is not allowed");
     const method = String(request.method || "GET").toUpperCase();
@@ -535,6 +544,7 @@ export function createProxy(options = {}) {
   handle.wsPath = wsPath;
   handle.validation = validation;
   handle.allowPrivate = allowPrivate;
+  handle.adBlock = adBlock;
   handle.timeout = timeout;
   return handle;
 }

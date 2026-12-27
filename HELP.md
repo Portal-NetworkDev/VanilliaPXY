@@ -12,6 +12,10 @@ How do I put VanilliaPXY in my web proxy?
 
 Open `/vanillia?url=https://example.com/` or `/vanillia/https://example.com/`. See the README for configuration, the Node server and the Cloudflare Worker.
 
+Does VanilliaPXY block ads?
+
+Yes. A built-in ad blocker blocks common ad and tracker requests and hides common ad spaces. Set `AD_BLOCK=false` to turn it off.
+
 What does PXY stand for?
 
 Proxy.

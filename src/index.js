@@ -10,6 +10,7 @@ import { createProxy } from "./core.js";
 import { CookieJar, sessionFromCookieHeader } from "./cookies.js";
 import { buildUpstreamHeaders } from "./headers.js";
 import { validateTarget } from "./policy.js";
+import { isAdUrl, adblockEnabled } from "./adblock.js";
 
 const timeout = Number(process.env.UPSTREAM_TIMEOUT) || 30000;
 const maxRewriteSize = Number(process.env.MAX_REWRITE_SIZE) || 64 * 1024 * 1024;
@@ -17,6 +18,7 @@ const maxHeaderSize = Number(process.env.MAX_HEADER_SIZE) || 32768;
 const maxWebSocketPayload = Number(process.env.MAX_WS_PAYLOAD) || 16 * 1024 * 1024;
 const allowPrivate = process.env.ALLOW_PRIVATE_TARGETS === "true";
 const rewriteEnabled = process.env.REWRITE !== "false";
+const adBlockEnabled = adblockEnabled(process.env);
 const endpoint = process.env.PROXY_ENDPOINT || "/vanillia?url=";
 const wispPath = process.env.WISP_PATH || "/wisp/";
 
@@ -96,6 +98,7 @@ const proxy = createProxy({
   lookup,
   allowPrivate,
   rewrite: rewriteEnabled,
+  adBlock: adBlockEnabled,
   timeout,
   maxRewriteSize,
   endpoint,
@@ -227,7 +230,15 @@ async function handleWebSocket(req, socket, head) {
   } catch {
     return rejectUpgrade(socket, 400, "Bad Request");
   }
-  const target = await validateTarget(requestUrl.searchParams.get("url"), validation);
+  const rawTarget = requestUrl.searchParams.get("url");
+  if (adBlockEnabled) {
+    let adTarget = null;
+    try {
+      adTarget = new URL(rawTarget);
+    } catch {}
+    if (adTarget && isAdUrl(adTarget)) return rejectUpgrade(socket, 403, "Forbidden");
+  }
+  const target = await validateTarget(rawTarget, validation);
   if (!target) return rejectUpgrade(socket, 403, "Forbidden");
 
   const httpTarget = new URL(target.href);

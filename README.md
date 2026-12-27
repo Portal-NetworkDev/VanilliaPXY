@@ -57,6 +57,8 @@ https://8080.testserver.vanilliaruntime.portal-network.com/vanillia?url=https://
 
 The endpoint can be changed with `PROXY_ENDPOINT`.
 
+A built-in ad blocker is on by default. Set `AD_BLOCK=false` to turn it off.
+
 The server also supports the existing environment variables documented in `HELP.md`.
 
 ## Contributing
