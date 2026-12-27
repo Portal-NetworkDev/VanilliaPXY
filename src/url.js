@@ -47,17 +47,46 @@ export function normalizeTargetUrl(value) {
 }
 
 export function proxyHref(value, prefix) {
-  let target;
-  try {
-    target = new URL(String(value ?? ""));
-  } catch {
-    return prefix + String(value ?? "");
+  const text = String(value ?? "");
+  const hashIndex = text.indexOf("#");
+  const hash = hashIndex >= 0 ? text.slice(hashIndex) : "";
+  const target = hashIndex >= 0 ? text.slice(0, hashIndex) : text;
+  return mountForPrefix(prefix) + "?url=" + encodeURIComponent(target) + hash;
+}
+
+export function proxyPathHref(value, prefix) {
+  const text = String(value ?? "");
+  const hashIndex = text.indexOf("#");
+  const hash = hashIndex >= 0 ? text.slice(hashIndex) : "";
+  let base = hashIndex >= 0 ? text.slice(0, hashIndex) : text;
+  const queryIndex = base.indexOf("?");
+  const query = queryIndex >= 0 ? base.slice(queryIndex) : "";
+  if (queryIndex >= 0) base = base.slice(0, queryIndex);
+  return (prefix || "/vanillia/") + encodeURIComponent(base) + query + hash;
+}
+
+export function proxyFormValue(value, base, prefix) {
+  const raw = String(value ?? "");
+  const input = raw.trim();
+  if (!input || input.charAt(0) === "#") {
+    try {
+      const resolved = new URL(input || base, base);
+      if (resolved.protocol === "http:" || resolved.protocol === "https:") return proxyPathHref(resolved.href, prefix);
+    } catch {}
+    return value;
   }
-  const hash = target.hash;
-  target.hash = "";
-  const search = target.search;
-  target.search = "";
-  return (prefix || "/vanillia/") + encodeURIComponent(target.href) + search + hash;
+  if (SKIP_SCHEME.test(input)) return value;
+  let candidate = input;
+  if (!HAS_SCHEME.test(input) && !input.startsWith("/") && !input.startsWith("./") && !input.startsWith("../")) {
+    if (bareHost(input)) candidate = "https://" + input;
+  }
+  try {
+    const resolved = new URL(candidate, base);
+    if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return value;
+    return proxyPathHref(resolved.href, prefix);
+  } catch {
+    return value;
+  }
 }
 
 function isProxiedPath(input, prefix) {

@@ -1,4 +1,4 @@
-import { proxyValue, rewriteSrcset } from "./url.js";
+import { proxyValue, proxyFormValue, proxyPathHref, rewriteSrcset } from "./url.js";
 import { rewriteJsSource } from "./js.js";
 
 const RAW_TEXT_TAGS = new Set(["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "plaintext"]);
@@ -210,6 +210,19 @@ function rewriteJsAttribute(code, module) {
   return rewriteJsSource(code, { module: Boolean(module) });
 }
 
+function proxyFormEndpoint(value, state) {
+  const decoded = decodeEntities(value);
+  const trimmed = decoded.trim();
+  if (!trimmed || trimmed.charAt(0) === "#") {
+    try {
+      const resolved = new URL(trimmed || state.pageUrl, state.base);
+      if (resolved.protocol === "http:" || resolved.protocol === "https:") return proxyPathHref(resolved.href, state.prefix);
+    } catch {}
+    return decoded;
+  }
+  return proxyFormValue(trimmed, state.base, state.prefix);
+}
+
 function processTag(tagName, attrs, rawTag, state) {
   const { base, prefix, depth, svg } = state;
   const map = attrMap(attrs);
@@ -238,6 +251,13 @@ function processTag(tagName, attrs, rawTag, state) {
   for (const attr of attrs) {
     const lower = attr.lower;
     const value = attr.value;
+    const isFormEndpoint = !svg && (lower === "formaction" || (tagName === "form" && lower === "action"));
+    if (isFormEndpoint) {
+      const decoded = decodeEntities(value ?? "");
+      const rewritten = proxyFormEndpoint(value ?? "", state);
+      if (rewritten !== decoded) setAttr(attr, rewritten);
+      continue;
+    }
     if (value == null) continue;
 
     if (lower === "style") {
@@ -314,6 +334,14 @@ function processTag(tagName, attrs, rawTag, state) {
   if (urlChanged && (tagName === "script" || tagName === "link")) {
     const integrity = map.get("integrity");
     if (integrity) removeAttr(integrity);
+  }
+
+  if (!svg && tagName === "form" && !map.has("action")) {
+    const encoded = proxyFormEndpoint("", state);
+    if (encoded) {
+      const insertAt = 1 + tagName.length;
+      edits.push({ start: insertAt, end: insertAt, text: " action=\"" + escapeAttr(encoded, "\"") + "\"" });
+    }
   }
 
   if (!edits.length) return { text: rawTag, skip: false };

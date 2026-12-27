@@ -65,17 +65,11 @@ function resolveBase(event, request) {
 }
 
 function proxyHref(target) {
-  var parsed;
-  try {
-    parsed = new URL(target);
-  } catch (e) {
-    return null;
-  }
-  var hash = parsed.hash;
-  parsed.hash = "";
-  var search = parsed.search;
-  parsed.search = "";
-  return prefix + encodeURIComponent(parsed.href) + search + hash;
+  var text = String(target == null ? "" : target);
+  var hashIndex = text.indexOf("#");
+  var hash = hashIndex >= 0 ? text.slice(hashIndex) : "";
+  var base = hashIndex >= 0 ? text.slice(0, hashIndex) : text;
+  return mount + "?url=" + encodeURIComponent(base) + hash;
 }
 
 function proxyRequest(event, request, url) {

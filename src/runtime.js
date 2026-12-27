@@ -56,11 +56,19 @@ function proxyUrl(href) {
   var text = String(href == null ? "" : href);
   var hashIndex = text.indexOf("#");
   var hash = hashIndex >= 0 ? text.slice(hashIndex) : "";
-  if (hashIndex >= 0) text = text.slice(0, hashIndex);
-  var queryIndex = text.indexOf("?");
-  var query = queryIndex >= 0 ? text.slice(queryIndex) : "";
-  if (queryIndex >= 0) text = text.slice(0, queryIndex);
-  return prefix + encodeURIComponent(text) + query + hash;
+  var target = hashIndex >= 0 ? text.slice(0, hashIndex) : text;
+  return mount + "?url=" + encodeURIComponent(target) + hash;
+}
+
+function proxyPathUrl(href) {
+  var text = String(href == null ? "" : href);
+  var hashIndex = text.indexOf("#");
+  var hash = hashIndex >= 0 ? text.slice(hashIndex) : "";
+  var rest = hashIndex >= 0 ? text.slice(0, hashIndex) : text;
+  var queryIndex = rest.indexOf("?");
+  var query = queryIndex >= 0 ? rest.slice(queryIndex) : "";
+  if (queryIndex >= 0) rest = rest.slice(0, queryIndex);
+  return prefix + encodeURIComponent(rest) + query + hash;
 }
 
 function isProxyQuery(value) {
@@ -105,9 +113,16 @@ function resolveBase() {
   return currentUpstream().href;
 }
 
-function toProxy(value, baseOverride) {
+function toProxy(value, baseOverride, formAction) {
   if (value == null) return value;
   var input = String(value).trim();
+  if (formAction && (!input || input.charAt(0) === "#")) {
+    var page = currentUpstream().href;
+    var pageHash = page.indexOf("#");
+    if (pageHash >= 0) page = page.slice(0, pageHash);
+    if (input.charAt(0) === "#") page += input;
+    return proxyPathUrl(page);
+  }
   if (!input) return value;
   if (SKIP.test(input)) return value;
   if (input.indexOf(prefix) === 0) {
@@ -135,10 +150,27 @@ function toProxy(value, baseOverride) {
   if (resolved.origin === origin && resolved.pathname !== mount) {
     try {
       var mapped = new URL(resolved.pathname + resolved.search + resolved.hash, resolveBase());
-      if (mapped.protocol === "http:" || mapped.protocol === "https:") return proxyUrl(mapped.href);
+      if (mapped.protocol === "http:" || mapped.protocol === "https:") return formAction ? proxyPathUrl(mapped.href) : proxyUrl(mapped.href);
     } catch (e) {}
   }
-  return proxyUrl(resolved.href);
+  return formAction ? proxyPathUrl(resolved.href) : proxyUrl(resolved.href);
+}
+
+function ensureFormAction(form) {
+  if (!form || !form.getAttribute) return;
+  var raw = form.getAttribute("action");
+  var trimmed = raw == null ? "" : String(raw).trim();
+  if (trimmed && trimmed.charAt(0) !== "#") return;
+  var page = currentUpstream().href;
+  var pageHash = page.indexOf("#");
+  if (pageHash >= 0) page = page.slice(0, pageHash);
+  if (trimmed.charAt(0) === "#") page += trimmed;
+  try { form.setAttribute("action", page); } catch (e) {}
+}
+
+function ensureSubmitAction(event) {
+  var form = event && event.target;
+  if (form && String(form.tagName || "").toUpperCase() === "FORM") ensureFormAction(form);
 }
 
 function upstreamOf(value) {
@@ -215,7 +247,8 @@ function proxyMarkup(value) {
   var markup = String(value == null ? "" : value);
   markup = markup.replace(/(\b(?:href|src|poster|cite|formaction|action|manifest|background|data|xlink:href)\s*=\s*)(["'])(.*?)(\2)/gi, function(match, lead, quote, url, close) {
     var decoded = decodeEntities(url);
-    var rewritten = toProxy(decoded);
+    var attrName = lead.replace(/[\s=]/g, "").toLowerCase();
+    var rewritten = toProxy(decoded, undefined, attrName === "action" || attrName === "formaction");
     if (rewritten === decoded) return match;
     return lead + quote + escapeAttr(rewritten, quote) + close;
   });
@@ -562,7 +595,7 @@ patchDescriptor(Document.prototype, "domain", {
   };
 })();
 
-function installUrlProperty(proto, prop) {
+function installUrlProperty(proto, prop, formAction) {
   if (!proto) return;
   var desc = Object.getOwnPropertyDescriptor(proto, prop);
   if (!desc || !desc.get || !desc.set || !desc.configurable) return;
@@ -571,7 +604,7 @@ function installUrlProperty(proto, prop) {
       configurable: desc.configurable,
       enumerable: desc.enumerable,
       get: function() { return upstreamOf(desc.get.call(this)); },
-      set: function(value) { return desc.set.call(this, toProxy(String(value))); }
+      set: function(value) { return desc.set.call(this, toProxy(String(value), undefined, formAction === true)); }
     });
   } catch (e) {}
 }
@@ -663,9 +696,24 @@ installUrlProperty(HTMLVideoElement.prototype, "poster");
 installUrlProperty(HTMLTrackElement.prototype, "src");
 installUrlProperty(HTMLEmbedElement.prototype, "src");
 installUrlProperty(HTMLObjectElement.prototype, "data");
-installUrlProperty(HTMLFormElement.prototype, "action");
-installUrlProperty(HTMLInputElement.prototype, "formAction");
-installUrlProperty(HTMLButtonElement.prototype, "formAction");
+installUrlProperty(HTMLFormElement.prototype, "action", true);
+installUrlProperty(HTMLInputElement.prototype, "formAction", true);
+installUrlProperty(HTMLButtonElement.prototype, "formAction", true);
+if (globalThis.HTMLFormElement) {
+  var nativeFormSubmit = HTMLFormElement.prototype.submit;
+  if (nativeFormSubmit) {
+    try {
+      HTMLFormElement.prototype.submit = function() {
+        ensureFormAction(this);
+        return nativeFormSubmit.call(this);
+      };
+    } catch (e) {}
+  }
+  if (globalThis.document && document.addEventListener) {
+    document.addEventListener("submit", ensureSubmitAction, true);
+    if (globalThis.addEventListener) globalThis.addEventListener("submit", ensureSubmitAction, false);
+  }
+}
 installUrlProperty(HTMLQuoteElement.prototype, "cite");
 installUrlProperty(HTMLModElement.prototype, "cite");
 function installDropProperty(proto, prop) {
@@ -695,7 +743,9 @@ try {
     else if (lower === "style") value = proxyCss(String(value));
     else if (lower === "srcdoc") value = proxyMarkup(String(value));
     else if (URL_ATTRS[lower] === 1) {
-      if (lower !== "data" || (this.tagName && this.tagName.toLowerCase() === "object")) value = toProxy(String(value));
+      var tag = this.tagName ? String(this.tagName).toLowerCase() : "";
+      if (lower === "formaction" || (lower === "action" && tag === "form")) value = toProxy(String(value), undefined, true);
+      else if (lower !== "data" || tag === "object") value = toProxy(String(value));
     }
     return nativeSetAttribute.call(this, name, value);
   };
@@ -1435,11 +1485,8 @@ const workerRuntimeTemplate = String.raw`
     var text = String(href == null ? "" : href);
     var hashIndex = text.indexOf("#");
     var hash = hashIndex >= 0 ? text.slice(hashIndex) : "";
-    if (hashIndex >= 0) text = text.slice(0, hashIndex);
-    var queryIndex = text.indexOf("?");
-    var query = queryIndex >= 0 ? text.slice(queryIndex) : "";
-    if (queryIndex >= 0) text = text.slice(0, queryIndex);
-    return absolutePrefix + encodeURIComponent(text) + query + hash;
+    var target = hashIndex >= 0 ? text.slice(0, hashIndex) : text;
+    return absoluteMount + "?url=" + encodeURIComponent(target) + hash;
   }
   function isProxyQuery(value) {
     if (!mount) return false;
