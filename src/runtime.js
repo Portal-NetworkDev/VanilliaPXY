@@ -1331,11 +1331,6 @@ installPostMessage(globalThis);
       enumerable: desc.enumerable,
       get: function() {
         var child = desc.get.call(this);
-        if (currentHost() === "accounts.google.com") {
-          var src = "";
-          try { src = String(this.getAttribute("src") || ""); } catch (e) {}
-          if (src.indexOf("bscframe") >= 0) return null;
-        }
         try { if (child) return getView(child); } catch (e) {}
         return child;
       }

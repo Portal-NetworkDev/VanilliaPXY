@@ -7,11 +7,20 @@ const HOP_BY_HOP = new Set([
 
 const REQUEST_STRIP = new Set([
   "host", "cookie", "referer", "origin", "accept-encoding", "content-length",
-  "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded",
-  "x-real-ip", "true-client-ip", "cf-connecting-ip", "cf-connecting-ipv6",
-  "fastly-client-ip", "x-client-ip", "x-cluster-client-ip", "cdn-loop",
-  "sec-fetch-site", "proxy-connection"
+  "forwarded", "via", "x-real-ip", "true-client-ip", "x-client-ip",
+  "x-cluster-client-ip", "cdn-loop", "sec-fetch-site", "proxy-connection",
+  "x-invocation-id"
 ]);
+
+const REQUEST_STRIP_PREFIXES = [
+  "x-vercel-", "x-forwarded-", "x-invoke-", "x-matched-", "x-now-", "x-zeit-",
+  "x-nf-", "x-netlify-", "cf-", "fastly-", "x-amz-cf-"
+];
+
+function isPlatformHeader(name) {
+  for (const prefix of REQUEST_STRIP_PREFIXES) if (name.startsWith(prefix)) return true;
+  return false;
+}
 
 const RESPONSE_STRIP = new Set([
   "clear-site-data", "strict-transport-security", "public-key-pins",
@@ -83,7 +92,7 @@ export function buildUpstreamHeaders(incoming, target, { cookie = "", proxyOrigi
   for (const [rawName, rawValue] of Object.entries(incoming)) {
     if (rawValue == null) continue;
     const name = rawName.toLowerCase();
-    if (HOP_BY_HOP.has(name) || drop.has(name) || REQUEST_STRIP.has(name)) continue;
+    if (HOP_BY_HOP.has(name) || drop.has(name) || REQUEST_STRIP.has(name) || isPlatformHeader(name)) continue;
     if (name === "accept-encoding") continue;
     result[name] = Array.isArray(rawValue) ? rawValue.join(", ") : String(rawValue);
   }
