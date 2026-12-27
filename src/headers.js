@@ -1,198 +1,166 @@
-import { rewriteUrl } from "./url.js";
+import { proxyValue, unproxyValue } from "./url.js";
 
-const publicSuffixes = new Set(["com", "org", "net", "edu", "gov", "mil", "int", "biz", "info", "name", "pro", "aero", "coop", "museum", "uk", "co.uk", "org.uk", "gov.uk", "ac.uk", "com.au", "net.au", "org.au", "co.nz", "com.br", "co.jp", "co.in", "com.mx", "com.cn", "com.hk", "com.sg", "co.kr", "com.tw", "com.tr"]);
-
-const hopByHop = new Set([
-  "connection",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade"
+const HOP_BY_HOP = new Set([
+  "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+  "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"
 ]);
 
-const browserOnly = new Set([
-  "host",
-  "content-length",
-  "origin",
-  "referer",
-  "sec-fetch-dest",
-  "sec-fetch-mode",
-  "sec-fetch-site",
-  "sec-fetch-user"
-]);
-const githubSessionCookies = new Set([
-  "__host-user_session_same_site",
-  "_gh_sess",
-  "dotcom_user",
-  "logged_in",
-  "user_session",
-  "user_session_same_site"
+const REQUEST_STRIP = new Set([
+  "host", "cookie", "referer", "origin", "accept-encoding", "content-length",
+  "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded",
+  "x-real-ip", "true-client-ip", "cf-connecting-ip", "cf-connecting-ipv6",
+  "fastly-client-ip", "x-client-ip", "x-cluster-client-ip", "cdn-loop",
+  "sec-fetch-site", "proxy-connection"
 ]);
 
-export function requestHeaders(headers, target) {
-  const result = {};
-  for (const [name, value] of Object.entries(headers)) {
-    const lower = name.toLowerCase();
-    if (value == null || hopByHop.has(lower) || browserOnly.has(lower)) continue;
-    if (lower === "cookie") {
-      const scoped = filterCookies(value, target.hostname);
-      if (scoped) result[name] = scoped;
-      continue;
+const RESPONSE_STRIP = new Set([
+  "clear-site-data", "strict-transport-security", "public-key-pins",
+  "public-key-pins-report-only", "alt-svc", "nel", "report-to",
+  "reporting-endpoints", "expect-ct", "timing-allow-origin",
+  "cross-origin-opener-policy", "cross-origin-embedder-policy",
+  "cross-origin-opener-policy-report-only", "origin-agent-cluster",
+  "x-frame-options", "referrer-policy", "x-xss-protection",
+  "content-security-policy", "content-security-policy-report-only",
+  "content-security-policy-report-to", "permissions-policy",
+  "feature-policy", "access-control-allow-origin", "access-control-allow-credentials",
+  "access-control-allow-headers", "access-control-allow-methods",
+  "access-control-expose-headers", "access-control-max-age",
+  "access-control-request-headers", "access-control-request-method"
+]);
+
+const CACHE_HEADERS = new Set(["cache-control", "expires", "etag", "last-modified", "age", "pragma"]);
+
+const SECOND_LEVEL = new Set(["co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp", "co.in", "com.br", "com.cn", "com.mx", "com.tw", "co.kr", "com.sg", "com.hk", "com.tr", "co.za", "github.io", "gitlab.io", "netlify.app", "vercel.app", "pages.dev", "workers.dev", "herokuapp.com", "appspot.com", "blogspot.com", "cloudfront.net", "azurewebsites.net", "onrender.com", "fly.dev", "web.app", "firebaseapp.com", "surge.sh", "now.sh", "glitch.me", "repl.co", "streamlit.app", "railway.app"]);
+
+export function headerText(headers, name) {
+  const value = headers[name];
+  if (value == null) return "";
+  return Array.isArray(value) ? value.join(", ") : String(value);
+}
+
+function connectionTokens(headers) {
+  const tokens = new Set();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === "connection") {
+      for (const token of headerText(headers, key).split(",")) {
+        const trimmed = token.trim().toLowerCase();
+        if (trimmed) tokens.add(trimmed);
+      }
     }
-    result[name] = value;
   }
-
-  const referer = originalReferer(headers.referer);
-  if (referer) result.referer = referer;
-  const origin = headers.origin ? originalOrigin(headers.origin, referer, target) : null;
-  if (origin) result.origin = origin;
-  if (headers["sec-fetch-dest"]) result["sec-fetch-dest"] = headers["sec-fetch-dest"];
-  if (headers["sec-fetch-mode"]) result["sec-fetch-mode"] = headers["sec-fetch-mode"];
-  if (headers["sec-fetch-user"]) result["sec-fetch-user"] = headers["sec-fetch-user"];
-  const pageOrigin = referer ? safeOrigin(referer) : origin;
-  if (pageOrigin) result["sec-fetch-site"] = fetchSite(pageOrigin, target.origin);
-  if (isDuckDuckGoScript(target)) {
-    result["sec-fetch-dest"] = "script";
-    result["sec-fetch-mode"] = "no-cors";
-    result["sec-fetch-site"] = "same-site";
-    result.referer = "https://duckduckgo.com/";
-  }
-  return result;
+  return tokens;
 }
 
-function isDuckDuckGoScript(target) {
+function originOf(value) {
   try {
-    const url = new URL(target);
-    return url.hostname === "links.duckduckgo.com" && url.pathname === "/d.js";
+    return new URL(value).origin;
   } catch {
-    return false;
+    return null;
   }
 }
 
-function originalOrigin(value, referer, target) {
-  try {
-    if (referer) return new URL(referer).origin;
-    if (value && /^https?:\/\//i.test(value)) return new URL(value).origin;
-  } catch {}
-  return target.origin;
+function siteKey(hostname) {
+  if (/^[\d.]+$/.test(hostname) || hostname.includes(":")) return hostname;
+  const labels = String(hostname).toLowerCase().split(".").filter(Boolean);
+  if (labels.length <= 2) return labels.join(".");
+  const lastTwo = labels.slice(-2).join(".");
+  if (SECOND_LEVEL.has(lastTwo) && labels.length >= 3) return labels.slice(-3).join(".");
+  return lastTwo;
 }
 
-function safeOrigin(value) {
-  try { return new URL(value).origin; } catch { return null; }
-}
-
-function fetchSite(origin, targetOrigin) {
+function fetchSite(refererOrigin, targetOrigin) {
+  if (!refererOrigin) return "none";
   try {
-    const source = new URL(origin);
-    const target = new URL(targetOrigin);
-    if (source.origin === target.origin) return "same-origin";
-    if (sameSite(source.hostname, target.hostname)) return "same-site";
+    if (refererOrigin === targetOrigin) return "same-origin";
+    if (siteKey(new URL(refererOrigin).hostname) === siteKey(new URL(targetOrigin).hostname)) return "same-site";
   } catch {}
   return "cross-site";
 }
 
-function sameSite(left, right) {
-  const a = left.toLowerCase().split(".").filter(Boolean);
-  const b = right.toLowerCase().split(".").filter(Boolean);
-  if (a.length < 2 || b.length < 2) return left === right;
-  return a.slice(-2).join(".") === b.slice(-2).join(".");
+export function buildUpstreamHeaders(incoming, target, { cookie = "", proxyOrigin = "", prefix = "", mount = "", pageUrl = "" } = {}) {
+  const result = {};
+  const drop = connectionTokens(incoming);
+  for (const [rawName, rawValue] of Object.entries(incoming)) {
+    if (rawValue == null) continue;
+    const name = rawName.toLowerCase();
+    if (HOP_BY_HOP.has(name) || drop.has(name) || REQUEST_STRIP.has(name)) continue;
+    if (name === "accept-encoding") continue;
+    result[name] = Array.isArray(rawValue) ? rawValue.join(", ") : String(rawValue);
+  }
+
+  const rawReferer = headerText(incoming, "referer");
+  const upstreamReferer = rawReferer ? unproxyValue(rawReferer, proxyOrigin, prefix, mount) : null;
+  const rawOrigin = headerText(incoming, "origin");
+  const pageOrigin = upstreamReferer ? originOf(upstreamReferer) : pageUrl ? originOf(pageUrl) : null;
+  if (upstreamReferer) {
+    const refererOrigin = originOf(upstreamReferer);
+    result.referer = refererOrigin && refererOrigin !== target.origin ? refererOrigin + "/" : upstreamReferer;
+  }
+  if (rawOrigin) result.origin = pageOrigin || target.origin;
+
+  const destination = headerText(incoming, "sec-fetch-dest");
+  if (destination) result["sec-fetch-dest"] = destination;
+  const mode = headerText(incoming, "sec-fetch-mode");
+  if (mode) result["sec-fetch-mode"] = mode;
+  const user = headerText(incoming, "sec-fetch-user");
+  if (user) result["sec-fetch-user"] = user;
+  const site = headerText(incoming, "sec-fetch-site");
+  if (pageOrigin && (upstreamReferer || rawOrigin)) result["sec-fetch-site"] = fetchSite(pageOrigin, target.origin);
+  else if (site) result["sec-fetch-site"] = mode === "navigate" ? "none" : site;
+  if (result.authorization && mode === "navigate" && pageOrigin && pageOrigin !== target.origin) delete result.authorization;
+
+  result["accept-encoding"] = "gzip, deflate, br";
+  if (cookie) result.cookie = cookie;
+  return result;
 }
 
-function originalReferer(value) {
-  if (!value) return null;
+export function rewriteLocation(value, base, prefix) {
+  if (!value) return value;
   try {
-    const referer = new URL(String(value));
-    const encoded = referer.searchParams.get("url");
-    if (encoded) return new URL(encoded).href;
-    return value;
+    const resolved = new URL(value, base);
+    if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return value;
+    const proxied = prefix + resolved.href;
+    return proxied;
   } catch {
     return value;
   }
 }
 
-export function responseHeaders(headers, { rewritten = false, targetHost = "", targetUrl = "", proxyEndpoint = "" } = {}) {
-  const result = {};
-  for (const [name, value] of Object.entries(headers)) {
-    const lower = name.toLowerCase();
-    if (value == null || hopByHop.has(lower)) continue;
-    if (rewritten && ["content-security-policy", "content-security-policy-report-only", "content-security-policy-report-to"].includes(lower)) continue;
-    if (lower === "x-frame-options") continue;
-    if (rewritten && ["permissions-policy", "origin-agent-cluster", "cross-origin-opener-policy", "cross-origin-embedder-policy", "cross-origin-resource-policy"].includes(lower)) continue;
-    if (lower === "set-cookie") {
-      const cookies = Array.isArray(value) ? value : splitSetCookieHeaders(String(value));
-      result[name] = normalizeCookies(cookies, targetHost);
-      continue;
-    }
-    if (["access-control-allow-origin", "access-control-allow-credentials"].includes(lower)) continue;
-    if (lower === "link" && rewritten && targetUrl && proxyEndpoint) {
-      const rewrite = link => String(link).replace(/<([^<>]*)>/g, (match, url) => `<${rewriteUrl(url, targetUrl, proxyEndpoint)}>`);
-      result[name] = Array.isArray(value) ? value.map(rewrite) : rewrite(value);
-      continue;
-    }
-    result[name] = value;
-  }
-  result["x-robots-tag"] = "noindex, nofollow, noarchive";
-  result["cross-origin-resource-policy"] = "cross-origin";
-  delete result["cross-origin-opener-policy"];
-  delete result["cross-origin-embedder-policy"];
-  return result;
+export function rewriteRefresh(value, base, prefix) {
+  if (!value) return value;
+  const match = String(value).match(/^(\s*[\d.]+\s*[;,]\s*url\s*=\s*)(['"]?)(.*?)(\2)\s*$/i);
+  if (!match) return value;
+  const target = match[3].trim();
+  if (!target) return value;
+  const rewritten = proxyValue(target, base, prefix);
+  return match[1] + match[2] + rewritten + match[4];
 }
 
-function splitSetCookieHeaders(value) {
-  return value.split(/,(?=\s*[^;,\s]+=)/g).map(cookie => cookie.trim()).filter(Boolean);
+export function rewriteLinkHeader(value, base, prefix) {
+  return String(value).replace(/<([^<>]*)>/g, (match, url) => {
+    const rewritten = proxyValue(url, base, prefix);
+    return "<" + rewritten + ">";
+  });
 }
 
-function normalizeCookies(value, targetHost) {
-  return value.map(cookie => {
-    const source = String(cookie);
-    const domainAttribute = source.match(/;\s*Domain=([^;]+)/i)?.[1];
-    const domain = cookieScopeDomain(targetHost, domainAttribute);
-    if (domain === null) return null;
-    const firstAttributeEnd = source.indexOf(";");
-    const pair = firstAttributeEnd < 0 ? source : source.slice(0, firstAttributeEnd);
-    const separator = pair.indexOf("=");
-    let normalized = source.replace(/;\s*Domain=[^;]*/gi, "");
-    if (separator > 0 && domain) {
-      const name = pair.slice(0, separator).trim();
-      if (!name.includes("__vanilliapxy_")) {
-        normalized = `${name}__vanilliapxy_${domain}=${pair.slice(separator + 1)}` + normalized.slice(pair.length);
+export function filterResponseHeaders(pairs, { rewritten = false } = {}) {
+  const dropTokens = new Set();
+  for (const [name, value] of pairs) {
+    if (name === "connection") {
+      for (const token of String(value).split(",")) {
+        const trimmed = token.trim().toLowerCase();
+        if (trimmed) dropTokens.add(trimmed);
       }
     }
-    if (/;\s*Path=/i.test(normalized)) normalized = normalized.replace(/;\s*Path=[^;]*/gi, "; Path=/");
-    else normalized += "; Path=/";
-    return normalized;
-  }).filter(Boolean);
-}
-
-function cookieScopeDomain(targetHost, domainAttribute) {
-  const host = String(targetHost ?? "").toLowerCase().replace(/\.$/, "");
-  if (!host) return "";
-  const requested = String(domainAttribute ?? host).toLowerCase().replace(/^\./, "").replace(/\.$/, "");
-  if (!requested || !/^[a-z0-9.-]+$/i.test(requested)) return null;
-  if (publicSuffixes.has(requested) || (requested.split(".").length === 2 && requested.endsWith(".uk"))) return null;
-  return host === requested || host.endsWith(`.${requested}`) ? requested : null;
-}
-
-function filterCookies(value, hostname) {
-  const host = String(hostname ?? "").toLowerCase().replace(/\.$/, "");
-  const isGithubHost = host === "github.com" || host.endsWith(".github.com");
-  const visible = [];
-  for (const cookie of String(value).split(/;\s*/).filter(Boolean)) {
-    const separator = cookie.indexOf("=");
-    if (separator <= 0) continue;
-    const name = cookie.slice(0, separator).trim();
-    const marker = name.lastIndexOf("__vanilliapxy_");
-    if (marker < 0) {
-      const legacyName = name.toLowerCase();
-      if (host === "github.com" && githubSessionCookies.has(legacyName)) visible.push(cookie);
-      continue;
-    }
-    const domain = name.slice(marker + "__vanilliapxy_".length).toLowerCase();
-    if (host !== domain && !host.endsWith(`.${domain}`)) continue;
-    visible.push(`${name.slice(0, marker)}=${cookie.slice(separator + 1)}`);
   }
-  return visible.join("; ");
+  const out = [];
+  for (const [name, value] of pairs) {
+    if (HOP_BY_HOP.has(name) || dropTokens.has(name) || RESPONSE_STRIP.has(name)) continue;
+    if (name === "set-cookie") continue;
+    if (rewritten && CACHE_HEADERS.has(name)) continue;
+    out.push([name, value]);
+  }
+  if (rewritten) out.push(["cache-control", "no-cache"]);
+  return out;
 }
+

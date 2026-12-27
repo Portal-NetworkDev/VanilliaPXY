@@ -9,11 +9,11 @@ VanilliaPXY is a streaming transport backend for browser-side web proxy engines.
 Working account support (known and tested)
 
 * Github
+* Google
 
 Planned or half working account support
 
 * Discord
-* Google
 * Roblox
 * And more
 
@@ -61,6 +61,8 @@ The server also supports the existing environment variables documented in `HELP.
 
 ## Contributing
 
-[Join our Discord server](https://discord.gg/bU4SJ2n7yj)
+[Join our Discord server](https://discord.gg/z36nHxZpN9)
+
+Want to try our web proxy with VanilliaPXY in it? https://alasis.portal-network.com/ 
 
 VanilliaPXY is completely open source. Use it for your own proxys or whatever. Just dont claim it yours when its not.

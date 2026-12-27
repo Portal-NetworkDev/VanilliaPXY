@@ -1,60 +1,115 @@
-const workerScript = `
-const workerUrl = new URL(self.location.href);
-const server = workerUrl.searchParams.get("server") || "";
-const endpoint = server
-  ? "/vanillia?server=" + encodeURIComponent(server) + "&url="
-  : "/vanillia?url=";
-const target = workerUrl.searchParams.get("target");
+const workerBody = String.raw`
+var prefix = __VP_PREFIX__;
+var mount = __VP_MOUNT__;
+var swPath = __VP_SW__;
+var ownOrigin = self.location.origin;
+var fallbackTarget = new URL(self.location.href).searchParams.get("target") || "";
+var exactInternal = [swPath, "/favicon", "/favicon.ico", "/api/icon", "/api/cookie", "/health", "/robots.txt", "/ws", mount];
 
-self.addEventListener("install", event => event.waitUntil(self.skipWaiting()));
-self.addEventListener("activate", event => event.waitUntil(self.clients.claim()));
+self.addEventListener("install", function(event) {
+  event.waitUntil(self.skipWaiting());
+});
 
-self.addEventListener("fetch", event => {
-  const request = event.request;
-  if (!target || !/^(?:GET|HEAD)$/i.test(request.method)) return;
+self.addEventListener("activate", function(event) {
+  event.waitUntil(self.clients.claim());
+});
 
-  const url = new URL(request.url);
-  const internalPaths = new Set([
-    "/service-worker.js",
-    "/favicon",
-    "/api/icon",
-    "/health",
-    "/robots.txt",
-    "/vanillia"
-  ]);
-
-  if (url.origin === self.location.origin && internalPaths.has(url.pathname)) return;
-
-  let upstream;
+function upstreamOf(value) {
+  if (!value) return null;
+  var url;
   try {
-    const base = new URL(target);
-    upstream = url.origin === self.location.origin
-      ? new URL(url.pathname + url.search + url.hash, base).href
-      : url.href;
-    const upstreamUrl = new URL(upstream);
-    const pageHost = base.hostname.toLowerCase();
-    const proxyHost = self.location.hostname.toLowerCase();
-    if ((pageHost === "roblox.com" || pageHost.endsWith(".roblox.com")) &&
-        upstreamUrl.hostname.endsWith("." + proxyHost)) {
-      const subdomain = upstreamUrl.hostname.slice(0, -(proxyHost.length + 1));
-      if (subdomain && !subdomain.includes(".")) upstreamUrl.hostname = subdomain + ".roblox.com";
+    url = new URL(value, ownOrigin);
+  } catch (e) {
+    return null;
+  }
+  if (url.origin !== ownOrigin) return null;
+  if (url.pathname.indexOf(prefix) === 0) {
+    var raw = url.pathname.slice(prefix.length) + url.search + url.hash;
+    return /^https?:\/\//i.test(raw) ? raw : null;
+  }
+  if (url.pathname === mount && url.searchParams.has("url")) {
+    var target = url.searchParams.get("url");
+    return /^https?:\/\//i.test(target) ? target + url.hash : null;
+  }
+  return null;
+}
+
+function isInternal(pathname) {
+  if (exactInternal.indexOf(pathname) >= 0) return true;
+  if (pathname.indexOf("/api/") === 0 || pathname.indexOf("/wisp/") === 0) return true;
+  return false;
+}
+
+function resolveBase(event, request) {
+  var clientPromise = event.clientId ? self.clients.get(event.clientId).catch(function() { return null; }) : Promise.resolve(null);
+  return clientPromise.then(function(client) {
+    var base = client ? upstreamOf(client.url) : null;
+    if (base) return base;
+    var referrer = upstreamOf(request.referrer);
+    if (referrer) return referrer;
+    if (fallbackTarget) {
+      try { return new URL("/", fallbackTarget).href; } catch (e) {}
     }
-    upstream = upstreamUrl.href;
-  } catch {
+    return null;
+  });
+}
+
+function proxyRequest(event, request, url) {
+  return resolveBase(event, request).then(function(base) {
+    if (!base) return fetch(request);
+    var target;
+    try {
+      target = new URL(url.pathname + url.search, base).href;
+    } catch (e) {
+      return fetch(request);
+    }
+    if (!/^https?:\/\//i.test(target)) return fetch(request);
+    var proxied = ownOrigin + prefix + target;
+    if (request.mode === "navigate" && (request.method === "GET" || request.method === "HEAD")) {
+      return Response.redirect(proxied, 302);
+    }
+    var init = { method: request.method, headers: request.headers, credentials: "include", redirect: "follow" };
+    if (request.method === "GET" || request.method === "HEAD") return fetch(proxied, init);
+    if (!request.body) return fetch(proxied, init);
+    return request.arrayBuffer().then(function(buffer) {
+      init.body = buffer;
+      return fetch(proxied, init);
+    }).catch(function() {
+      return fetch(request);
+    });
+  }).catch(function() {
+    return fetch(request);
+  });
+}
+
+self.addEventListener("fetch", function(event) {
+  var request = event.request;
+  var url;
+  try {
+    url = new URL(request.url);
+  } catch (e) {
     return;
   }
-
-  const proxied = endpoint + encodeURIComponent(upstream);
-  event.respondWith(fetch(new Request(proxied, request)));
+  if (url.origin !== ownOrigin) return;
+  if (url.pathname.indexOf(prefix) === 0) return;
+  if (isInternal(url.pathname)) return;
+  event.respondWith(proxyRequest(event, request, url));
 });
 `;
 
-export function serviceWorkerResponse() {
-  return new Response(workerScript, {
+export function serviceWorkerScript({ prefix = "/vanillia/", mount = "/vanillia", swPath = "/service-worker.js" } = {}) {
+  return workerBody
+    .split("__VP_PREFIX__").join(JSON.stringify(String(prefix)))
+    .split("__VP_MOUNT__").join(JSON.stringify(String(mount)))
+    .split("__VP_SW__").join(JSON.stringify(String(swPath)));
+}
+
+export function serviceWorkerResponse(options = {}) {
+  return new Response(serviceWorkerScript(options), {
     status: 200,
     headers: {
       "content-type": "application/javascript; charset=utf-8",
-      "cache-control": "no-store",
+      "cache-control": "no-cache, no-store, must-revalidate",
       "service-worker-allowed": "/"
     }
   });

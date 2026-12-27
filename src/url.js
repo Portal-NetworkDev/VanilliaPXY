@@ -1,85 +1,140 @@
-const protocols = new Set(["http:", "https:"]);
-const skip = /^(?:#|data:|mailto:|javascript:|blob:|about:)/i;
-const defaultEndpoint = "/vanillia?url=";
-const bareHost = /^(?:(?:www|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.){2,}[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i;
+export const DEFAULT_MOUNT = "/vanillia";
 
-function normalizeAddress(value) {
+const SKIP_SCHEME = /^(?:#|data:|blob:|about:|javascript:|mailto:|tel:|sms:|magnet:|filesystem:|chrome:|chrome-extension:|moz-extension:|edge:|view-source:|ws:|wss:)/i;
+const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+const BARE_HOST = /^(?:(?:www|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i;
+const FILE_SUFFIXES = new Set([
+  "js", "mjs", "cjs", "css", "map", "json", "html", "htm", "xhtml", "xml", "txt",
+  "png", "jpg", "jpeg", "gif", "svg", "webp", "avif", "ico", "bmp", "wasm",
+  "woff", "woff2", "ttf", "otf", "eot", "mp3", "mp4", "webm", "ogg", "wav", "flac",
+  "pdf", "zip", "gz", "tar", "rar", "7z", "php", "asp", "aspx", "jsp"
+]);
+
+export function mountPath(endpoint) {
+  if (!endpoint) return DEFAULT_MOUNT;
+  try {
+    const path = new URL(endpoint, "http://local").pathname.replace(/\/+$/, "");
+    return path && path !== "/" ? path : DEFAULT_MOUNT;
+  } catch {
+    return DEFAULT_MOUNT;
+  }
+}
+
+export function prefixFor(mount) {
+  return mount.endsWith("/") ? mount : mount + "/";
+}
+
+export function isHttp(value) {
+  return /^https?:\/\//i.test(String(value ?? ""));
+}
+
+export function bareHost(value) {
   const input = String(value ?? "").trim();
-  return bareHost.test(input) ? `https://${input}` : input;
+  if (!BARE_HOST.test(input) || /\s/.test(input)) return false;
+  const authority = input.split(/[/?#]/, 1)[0].split(":")[0].toLowerCase();
+  const label = authority.slice(authority.lastIndexOf(".") + 1);
+  return !FILE_SUFFIXES.has(label);
+}
+
+export function normalizeAddress(value) {
+  const input = String(value ?? "").trim();
+  return bareHost(input) ? "https://" + input : input;
 }
 
 export function isCaptchaResource(value, base) {
   try {
     const url = new URL(normalizeAddress(value), base);
     const host = url.hostname.toLowerCase();
-    const isGoogleHost = host === "google.com" || host.endsWith(".google.com");
-    const isRecaptchaHost = host === "recaptcha.net" || host.endsWith(".recaptcha.net");
-    const isGstaticHost = host === "gstatic.com" || host.endsWith(".gstatic.com");
-    const hasCaptchaPath = /(?:recaptcha|captcha|challenge)/i.test(url.pathname + url.search);
-    const hasGoogleVerifyKey = isGoogleHost && /(?:^|[?&])(?:k|sitekey|render)=/i.test(url.search);
-    return url.protocol === "https:" && (hasCaptchaPath || hasGoogleVerifyKey) &&
-      (isGoogleHost || isRecaptchaHost || isGstaticHost);
+    const googleHost = host === "google.com" || host.endsWith(".google.com");
+    const recaptchaHost = host === "recaptcha.net" || host.endsWith(".recaptcha.net");
+    const gstaticHost = host === "gstatic.com" || host.endsWith(".gstatic.com");
+    if (url.protocol !== "https:") return false;
+    const captchaPath = /\/(?:recaptcha|captcha|challenge)(?:\/|$)/i.test(url.pathname);
+    const verifyKey = googleHost && /(?:^|[?&])(?:k|sitekey|render)=/i.test(url.search);
+    return (googleHost || recaptchaHost || gstaticHost) && (captchaPath || verifyKey);
   } catch {
     return false;
   }
 }
 
-export function rewriteUrl(value, base, endpoint = "/vanillia?url=") {
-  const input = String(value ?? "").trim();
-  if (!input || skip.test(input)) return value;
-  const normalized = normalizeAddress(input);
-  if (isCaptchaResource(normalized, base)) return value;
+export function parseProxiedPath(pathname, search, prefix) {
+  if (!prefix || !pathname.startsWith(prefix)) return null;
+  const raw = pathname.slice(prefix.length) + (search || "");
+  return isHttp(raw) ? raw : null;
+}
+
+export function proxyValue(value, base, prefix) {
+  const raw = String(value ?? "");
+  const input = raw.trim();
+  if (!input || SKIP_SCHEME.test(input)) return value;
+  if (prefix && input.startsWith(prefix)) return input;
+  if (isCaptchaResource(input, base)) return value;
+  let candidate = input;
+  if (!HAS_SCHEME.test(input) && !input.startsWith("/") && !input.startsWith("./") && !input.startsWith("../") && !input.startsWith("?")) {
+    if (bareHost(input)) candidate = "https://" + input;
+  }
+  let resolved;
   try {
-    const resolved = new URL(normalized, base);
-    if (!protocols.has(resolved.protocol)) return value;
-    if (isCaptchaResource(resolved.href, base)) return value;
-    if (input.startsWith(defaultEndpoint) || input.startsWith(endpoint)) return value;
-    const proxyEndpoint = new URL(endpoint, base);
-    if (resolved.origin === proxyEndpoint.origin && resolved.pathname === proxyEndpoint.pathname && resolved.searchParams.has("url")) return value;
-    return `${endpoint}${encodeURIComponent(resolved.href)}`;
+    resolved = new URL(candidate, base);
   } catch {
     return value;
   }
+  if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return value;
+  if (isCaptchaResource(resolved.href, base)) return value;
+  return prefix + resolved.href;
 }
 
-export function rewriteSrcset(value, base, endpoint = "/vanillia?url=") {
-  const input = String(value ?? "");
-  const candidates = [];
-  let index = 0;
+export function unproxyValue(value, origin, prefix, mount) {
+  if (!value) return null;
+  let url;
+  try {
+    url = new URL(value, origin + "/");
+  } catch {
+    return null;
+  }
+  if (url.origin !== origin) return null;
+  if (prefix && url.pathname.startsWith(prefix)) {
+    const raw = url.pathname.slice(prefix.length) + url.search;
+    if (isHttp(raw)) return raw;
+  }
+  if (mount && url.pathname === mount && url.searchParams.has("url")) {
+    const raw = url.searchParams.get("url");
+    if (isHttp(raw)) return raw;
+  }
+  return null;
+}
 
+export function rewriteSrcset(value, base, prefix) {
+  const input = String(value ?? "");
+  const out = [];
+  let index = 0;
   while (index < input.length) {
     while (index < input.length && /[\s,]/.test(input[index])) index++;
     if (index >= input.length) break;
-
     const start = index;
     while (index < input.length && !/\s/.test(input[index])) index++;
-    let candidateUrl = input.slice(start, index);
-    const dataUrl = /^data:/i.test(candidateUrl);
-    let endsCandidate = false;
-    while (candidateUrl.endsWith(",")) {
-      candidateUrl = candidateUrl.slice(0, -1);
-      endsCandidate = true;
+    let candidate = input.slice(start, index);
+    const isData = /^data:/i.test(candidate);
+    let closed = false;
+    while (candidate.endsWith(",")) {
+      candidate = candidate.slice(0, -1);
+      closed = true;
     }
-    if (!candidateUrl) continue;
-
+    if (!candidate) continue;
+    if (isData && !closed) {
+      const comma = candidate.indexOf(",");
+      if (comma >= 0) candidate = candidate.slice(0, comma + 1) + candidate.slice(comma + 1);
+    }
     let descriptor = "";
-    if (dataUrl && !endsCandidate) {
-      const comma = candidateUrl.indexOf(",");
-      const dataHeader = candidateUrl.slice(0, comma + 1);
-      const dataPayload = candidateUrl.slice(comma + 1);
-      if (dataPayload) candidateUrl = dataHeader + dataPayload;
-    }
-    if (!endsCandidate && index < input.length) {
-      while (index < input.length && /\s/.test(input[index])) index++;
+    if (!closed && index < input.length) {
+      while (index < input.length && /[\s]/.test(input[index])) index++;
       const descriptorStart = index;
       while (index < input.length && input[index] !== ",") index++;
       descriptor = input.slice(descriptorStart, index).trim();
       if (input[index] === ",") index++;
     }
-
-    const rewritten = rewriteUrl(candidateUrl, base, endpoint);
-    candidates.push(`${rewritten}${descriptor ? ` ${descriptor}` : ""}`);
+    const rewritten = isData || /^blob:|^about:/i.test(candidate) ? candidate : proxyValue(candidate, base, prefix);
+    out.push(rewritten + (descriptor ? " " + descriptor : ""));
   }
-
-  return candidates.join(", ");
+  return out.join(", ");
 }
