@@ -14,6 +14,16 @@ self.addEventListener("activate", function(event) {
   event.waitUntil(self.clients.claim());
 });
 
+function normalizeTarget(value) {
+  var text = String(value == null ? "" : value);
+  if (/^https?%3a/i.test(text)) {
+    try { text = decodeURIComponent(text); } catch (e) {}
+  }
+  var match = /^(https?):\/(?!\/)/i.exec(text);
+  if (match) text = match[1] + "://" + text.slice(match[0].length);
+  return text;
+}
+
 function upstreamOf(value) {
   if (!value) return null;
   var url;
@@ -24,11 +34,11 @@ function upstreamOf(value) {
   }
   if (url.origin !== ownOrigin) return null;
   if (url.pathname.indexOf(prefix) === 0) {
-    var raw = url.pathname.slice(prefix.length) + url.search + url.hash;
+    var raw = normalizeTarget(url.pathname.slice(prefix.length)) + url.search + url.hash;
     return /^https?:\/\//i.test(raw) ? raw : null;
   }
   if (url.pathname === mount && url.searchParams.has("url")) {
-    var target = url.searchParams.get("url");
+    var target = normalizeTarget(url.searchParams.get("url"));
     return /^https?:\/\//i.test(target) ? target + url.hash : null;
   }
   return null;
@@ -54,17 +64,31 @@ function resolveBase(event, request) {
   });
 }
 
+function proxyHref(target) {
+  var parsed;
+  try {
+    parsed = new URL(target);
+  } catch (e) {
+    return null;
+  }
+  var hash = parsed.hash;
+  parsed.hash = "";
+  var search = parsed.search;
+  parsed.search = "";
+  return prefix + encodeURIComponent(parsed.href) + search + hash;
+}
+
 function proxyRequest(event, request, url) {
   return resolveBase(event, request).then(function(base) {
     if (!base) return fetch(request);
     var target;
     try {
-      target = new URL(url.pathname + url.search, base).href;
+      target = new URL(url.pathname + url.search + url.hash, base).href;
     } catch (e) {
       return fetch(request);
     }
     if (!/^https?:\/\//i.test(target)) return fetch(request);
-    var proxied = ownOrigin + prefix + target;
+    var proxied = ownOrigin + proxyHref(target);
     if (request.mode === "navigate" && (request.method === "GET" || request.method === "HEAD")) {
       return Response.redirect(proxied, 302);
     }

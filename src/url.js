@@ -24,6 +24,63 @@ export function prefixFor(mount) {
   return mount.endsWith("/") ? mount : mount + "/";
 }
 
+function mountForPrefix(prefix) {
+  if (!prefix) return DEFAULT_MOUNT;
+  return prefix.length > 1 && prefix.endsWith("/") ? prefix.slice(0, -1) : prefix;
+}
+
+function decodeTargetPath(value) {
+  const text = String(value ?? "");
+  if (!/^https?%3a/i.test(text)) return text;
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+export function normalizeTargetUrl(value) {
+  let text = decodeTargetPath(value);
+  const match = /^(https?):\/(?!\/)/i.exec(text);
+  if (match) text = match[1] + "://" + text.slice(match[0].length);
+  return text;
+}
+
+export function proxyHref(value, prefix) {
+  let target;
+  try {
+    target = new URL(String(value ?? ""));
+  } catch {
+    return prefix + String(value ?? "");
+  }
+  const hash = target.hash;
+  target.hash = "";
+  const search = target.search;
+  target.search = "";
+  return (prefix || "/vanillia/") + encodeURIComponent(target.href) + search + hash;
+}
+
+function isProxiedPath(input, prefix) {
+  if (!prefix || !input.startsWith(prefix)) return false;
+  try {
+    const url = new URL(input, "http://proxy.local");
+    return url.pathname.startsWith(prefix) && isHttp(normalizeTargetUrl(url.pathname.slice(prefix.length)));
+  } catch {
+    return false;
+  }
+}
+
+function isProxyQuery(input, mount) {
+  if (!mount) return false;
+  if (input !== mount && !input.startsWith(mount + "?")) return false;
+  try {
+    const url = new URL(input, "http://proxy.local");
+    return url.pathname === mount && (url.searchParams.has("url") || url.searchParams.has("q"));
+  } catch {
+    return false;
+  }
+}
+
 export function isHttp(value) {
   return /^https?:\/\//i.test(String(value ?? ""));
 }
@@ -59,7 +116,7 @@ export function isCaptchaResource(value, base) {
 
 export function parseProxiedPath(pathname, search, prefix) {
   if (!prefix || !pathname.startsWith(prefix)) return null;
-  const raw = pathname.slice(prefix.length) + (search || "");
+  const raw = normalizeTargetUrl(pathname.slice(prefix.length)) + (search || "");
   return isHttp(raw) ? raw : null;
 }
 
@@ -67,7 +124,9 @@ export function proxyValue(value, base, prefix) {
   const raw = String(value ?? "");
   const input = raw.trim();
   if (!input || SKIP_SCHEME.test(input)) return value;
-  if (prefix && input.startsWith(prefix)) return input;
+  const mount = mountForPrefix(prefix);
+  if (isProxiedPath(input, prefix)) return input;
+  if (isProxyQuery(input, mount)) return input;
   if (isCaptchaResource(input, base)) return value;
   let candidate = input;
   if (!HAS_SCHEME.test(input) && !input.startsWith("/") && !input.startsWith("./") && !input.startsWith("../") && !input.startsWith("?")) {
@@ -81,7 +140,7 @@ export function proxyValue(value, base, prefix) {
   }
   if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return value;
   if (isCaptchaResource(resolved.href, base)) return value;
-  return prefix + resolved.href;
+  return proxyHref(resolved.href, prefix);
 }
 
 export function unproxyValue(value, origin, prefix, mount) {
@@ -94,12 +153,12 @@ export function unproxyValue(value, origin, prefix, mount) {
   }
   if (url.origin !== origin) return null;
   if (prefix && url.pathname.startsWith(prefix)) {
-    const raw = url.pathname.slice(prefix.length) + url.search;
+    const raw = normalizeTargetUrl(url.pathname.slice(prefix.length)) + url.search;
     if (isHttp(raw)) return raw;
   }
   if (mount && url.pathname === mount && url.searchParams.has("url")) {
-    const raw = url.searchParams.get("url");
-    if (isHttp(raw)) return raw;
+    const raw = normalizeTargetUrl(url.searchParams.get("url"));
+    if (isHttp(raw)) return raw + url.hash;
   }
   return null;
 }

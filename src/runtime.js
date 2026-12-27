@@ -42,16 +42,50 @@ function bareHost(value) {
   return !FILE_SUFFIXES[label];
 }
 
+function normalizeTarget(value) {
+  var text = String(value == null ? "" : value);
+  if (/^https?%3a/i.test(text)) {
+    try { text = decodeURIComponent(text); } catch (e) {}
+  }
+  var match = /^(https?):\/(?!\/)/i.exec(text);
+  if (match) text = match[1] + "://" + text.slice(match[0].length);
+  return text;
+}
+
+function proxyUrl(href) {
+  var text = String(href == null ? "" : href);
+  var hashIndex = text.indexOf("#");
+  var hash = hashIndex >= 0 ? text.slice(hashIndex) : "";
+  if (hashIndex >= 0) text = text.slice(0, hashIndex);
+  var queryIndex = text.indexOf("?");
+  var query = queryIndex >= 0 ? text.slice(queryIndex) : "";
+  if (queryIndex >= 0) text = text.slice(0, queryIndex);
+  return prefix + encodeURIComponent(text) + query + hash;
+}
+
+function isProxyQuery(value) {
+  if (!mount) return false;
+  var relative = value === mount || value.indexOf(mount + "?") === 0;
+  var absolute = value === origin + mount || value.indexOf(origin + mount + "?") === 0;
+  if (!relative && !absolute) return false;
+  try {
+    var parsed = new URL(value, "http://local");
+    return parsed.pathname === mount && (parsed.searchParams.has("url") || parsed.searchParams.has("q"));
+  } catch (e) {
+    return false;
+  }
+}
+
 function stripProxy(href) {
   try {
     var url = new URL(href, origin);
     if (url.origin !== origin) return null;
     if (url.pathname.indexOf(prefix) === 0) {
-      var raw = url.pathname.slice(prefix.length) + url.search + url.hash;
+      var raw = normalizeTarget(url.pathname.slice(prefix.length)) + url.search + url.hash;
       if (/^https?:\/\//i.test(raw)) return raw;
     }
     if (mount && url.pathname === mount && url.searchParams.has("url")) {
-      var target = url.searchParams.get("url");
+      var target = normalizeTarget(url.searchParams.get("url"));
       if (/^https?:\/\//i.test(target)) return target + url.hash;
     }
   } catch (e) {}
@@ -76,9 +110,15 @@ function toProxy(value, baseOverride) {
   var input = String(value).trim();
   if (!input) return value;
   if (SKIP.test(input)) return value;
-  if (input.indexOf(prefix) === 0 && /^https?:\/\//i.test(input.slice(prefix.length))) return input;
-  if (input.indexOf(origin + prefix) === 0) return input;
-  if (input === origin + mount || input.indexOf(origin + mount + "?") === 0) return input;
+  if (input.indexOf(prefix) === 0) {
+    var relativePath = input.slice(prefix.length).split(/[?#]/, 1)[0];
+    if (/^https?:\/\//i.test(normalizeTarget(relativePath))) return input;
+  }
+  if (input.indexOf(origin + prefix) === 0) {
+    var absolutePath = input.slice(origin.length + prefix.length).split(/[?#]/, 1)[0];
+    if (/^https?:\/\//i.test(normalizeTarget(absolutePath))) return input;
+  }
+  if (isProxyQuery(input)) return input;
   var candidate = input;
   if (!HAS_SCHEME.test(input) && input.charAt(0) !== "/" && input.indexOf("./") !== 0 && input.indexOf("../") !== 0 && input.charAt(0) !== "?") {
     if (bareHost(input)) candidate = "https://" + input;
@@ -90,14 +130,15 @@ function toProxy(value, baseOverride) {
     return value;
   }
   if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return value;
-  if (resolved.origin === origin && resolved.pathname.indexOf(prefix) === 0) return resolved.pathname + resolved.search + resolved.hash;
+  if (resolved.origin === origin && resolved.pathname.indexOf(prefix) === 0 && /^https?:\/\//i.test(normalizeTarget(resolved.pathname.slice(prefix.length)))) return resolved.pathname + resolved.search + resolved.hash;
+  if (mount && resolved.origin === origin && resolved.pathname === mount && (resolved.searchParams.has("url") || resolved.searchParams.has("q"))) return resolved.pathname + resolved.search + resolved.hash;
   if (resolved.origin === origin && resolved.pathname !== mount) {
     try {
       var mapped = new URL(resolved.pathname + resolved.search + resolved.hash, resolveBase());
-      if (mapped.protocol === "http:" || mapped.protocol === "https:") return prefix + mapped.href;
+      if (mapped.protocol === "http:" || mapped.protocol === "https:") return proxyUrl(mapped.href);
     } catch (e) {}
   }
-  return prefix + resolved.href;
+  return proxyUrl(resolved.href);
 }
 
 function upstreamOf(value) {
@@ -501,7 +542,7 @@ patchDescriptor(Document.prototype, "domain", {
     }
     if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return null;
     if (resolved.origin !== current.origin) return null;
-    var proxied = prefix + resolved.href;
+    var proxied = proxyUrl(resolved.href);
     return proxied;
   }
   function fail(value) {
@@ -1376,34 +1417,83 @@ const workerRuntimeTemplate = String.raw`
   var prefix = __VP_PREFIX__;
   var wsPath = __VP_WS__;
   var origin = location.origin;
+  var mount = prefix.length > 1 && prefix.charAt(prefix.length - 1) === "/" ? prefix.slice(0, -1) : prefix;
   var absolutePrefix = /^https?:$/.test(location.protocol) || /^https?:/.test(origin) ? origin + prefix : prefix;
+  var absoluteMount = /^https?:$/.test(location.protocol) || /^https?:/.test(origin) ? origin + mount : mount;
   var SKIP = /^(?:#|data:|blob:|about:|javascript:|mailto:|tel:|sms:|magnet:|filesystem:|ws:|wss:)/i;
   var HAS_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+  function normalizeTarget(value) {
+    var text = String(value == null ? "" : value);
+    if (/^https?%3a/i.test(text)) {
+      try { text = decodeURIComponent(text); } catch (e) {}
+    }
+    var match = /^(https?):\/(?!\/)/i.exec(text);
+    if (match) text = match[1] + "://" + text.slice(match[0].length);
+    return text;
+  }
+  function proxyUrl(href) {
+    var text = String(href == null ? "" : href);
+    var hashIndex = text.indexOf("#");
+    var hash = hashIndex >= 0 ? text.slice(hashIndex) : "";
+    if (hashIndex >= 0) text = text.slice(0, hashIndex);
+    var queryIndex = text.indexOf("?");
+    var query = queryIndex >= 0 ? text.slice(queryIndex) : "";
+    if (queryIndex >= 0) text = text.slice(0, queryIndex);
+    return absolutePrefix + encodeURIComponent(text) + query + hash;
+  }
+  function isProxyQuery(value) {
+    if (!mount) return false;
+    var relative = value === mount || value.indexOf(mount + "?") === 0;
+    var absolute = value === absoluteMount || value.indexOf(absoluteMount + "?") === 0;
+    if (!relative && !absolute) return false;
+    try {
+      var parsed = new URL(value, "http://local");
+      return parsed.pathname === mount && (parsed.searchParams.has("url") || parsed.searchParams.has("q"));
+    } catch (e) {
+      return false;
+    }
+  }
   function toProxy(value, baseOverride) {
     if (value == null) return value;
     var input = String(value).trim();
     if (!input) return value;
     if (SKIP.test(input)) return value;
-    if (input.indexOf(prefix) === 0 && /^https?:\/\//i.test(input.slice(prefix.length))) return input;
-    if (input.indexOf(absolutePrefix) === 0) return input;
+    if (input.indexOf(prefix) === 0) {
+      var relativePath = input.slice(prefix.length).split(/[?#]/, 1)[0];
+      if (/^https?:\/\//i.test(normalizeTarget(relativePath))) return input;
+    }
+    if (input.indexOf(absolutePrefix) === 0) {
+      var absolutePath = input.slice(absolutePrefix.length).split(/[?#]/, 1)[0];
+      if (/^https?:\/\//i.test(normalizeTarget(absolutePath))) return input;
+    }
+    if (isProxyQuery(input)) return input;
     var resolved;
     try { resolved = new URL(input, baseOverride || baseUrl); } catch (e) { return value; }
     if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return value;
+    if (resolved.origin === origin && resolved.pathname.indexOf(prefix) === 0 && /^https?:\/\//i.test(normalizeTarget(resolved.pathname.slice(prefix.length)))) return resolved.pathname + resolved.search + resolved.hash;
+    if (resolved.origin === origin && resolved.pathname === mount && (resolved.searchParams.has("url") || resolved.searchParams.has("q"))) return resolved.pathname + resolved.search + resolved.hash;
     if (resolved.origin === origin && resolved.pathname.indexOf(prefix) !== 0) {
       try {
         var mapped = new URL(resolved.pathname + resolved.search + resolved.hash, baseUrl);
-        if (mapped.protocol === "http:" || mapped.protocol === "https:") return absolutePrefix + mapped.href;
+        if (mapped.protocol === "http:" || mapped.protocol === "https:") return proxyUrl(mapped.href);
       } catch (e) {}
     }
-    return absolutePrefix + resolved.href;
+    return proxyUrl(resolved.href);
   }
   function unproxy(value) {
     try {
       var url = new URL(String(value), origin);
-      if (url.origin !== origin || url.pathname.indexOf(prefix) !== 0) return null;
-      var raw = url.pathname.slice(prefix.length) + url.search;
-      return /^https?:\/\//i.test(raw) ? raw : null;
-    } catch (e) { return null; }
+      if (url.origin !== origin) return null;
+      if (url.pathname.indexOf(prefix) === 0) {
+        var raw = normalizeTarget(url.pathname.slice(prefix.length)) + url.search + url.hash;
+        return /^https?:\/\//i.test(raw) ? raw : null;
+      }
+      if (url.pathname === mount && url.searchParams.has("url")) {
+        var target = normalizeTarget(url.searchParams.get("url"));
+        return /^https?:\/\//i.test(target) ? target + url.hash : null;
+      }
+    } catch (e) {}
+    return null;
   }
   function createLocationShim(getHref) {
     var shim = {};

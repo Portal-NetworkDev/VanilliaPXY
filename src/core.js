@@ -1,7 +1,7 @@
 import { CookieJar, sessionFromCookieHeader, sessionCookieHeader } from "./cookies.js";
 import { validateTarget, validateRedirect } from "./policy.js";
 import { buildUpstreamHeaders, headerText, filterResponseHeaders, rewriteLocation, rewriteRefresh, rewriteLinkHeader } from "./headers.js";
-import { mountPath, prefixFor, parseProxiedPath, unproxyValue, normalizeAddress } from "./url.js";
+import { mountPath, prefixFor, parseProxiedPath, unproxyValue, normalizeAddress, normalizeTargetUrl, proxyHref } from "./url.js";
 import { rewriteHtml, rewriteCss, rewriteSvg, rewriteManifest } from "./rewriter.js";
 import { rewriteJsSource } from "./js.js";
 import { runtimeScript, workerRuntime } from "./runtime.js";
@@ -493,7 +493,7 @@ export function createProxy(options = {}) {
       const session = sessionFor(headers);
       let rawTarget = reqUrl.searchParams.get("url");
       if (rawTarget) {
-        rawTarget = normalizeAddress(rawTarget);
+        rawTarget = normalizeAddress(normalizeTargetUrl(rawTarget));
       } else if (reqUrl.searchParams.has("q")) {
         const search = new URL("https://www.google.com/search");
         for (const [name, value] of reqUrl.searchParams) {
@@ -525,7 +525,7 @@ export function createProxy(options = {}) {
         if (targetUrl && (targetUrl.protocol === "http:" || targetUrl.protocol === "https:")) {
           const mode = headerText(headers, "sec-fetch-mode");
           if (mode === "navigate" && (method === "GET" || method === "HEAD")) {
-            const extra = [["location", prefix + targetUrl.href], ["cache-control", "no-store"], ["x-robots-tag", "noindex, nofollow, noarchive"]];
+            const extra = [["location", proxyHref(targetUrl.href, prefix)], ["cache-control", "no-store"], ["x-robots-tag", "noindex, nofollow, noarchive"]];
             const cookie = sessionHeader(request, session);
             if (cookie) extra.push(["set-cookie", cookie]);
             return emptyResponse(302, extra);

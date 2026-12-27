@@ -1,4 +1,4 @@
-import { proxyValue, unproxyValue } from "./url.js";
+import { proxyValue, unproxyValue, proxyHref } from "./url.js";
 
 const HOP_BY_HOP = new Set([
   "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
@@ -119,8 +119,7 @@ export function rewriteLocation(value, base, prefix) {
   try {
     const resolved = new URL(value, base);
     if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return value;
-    const proxied = prefix + resolved.href;
-    return proxied;
+    return proxyHref(resolved.href, prefix);
   } catch {
     return value;
   }
