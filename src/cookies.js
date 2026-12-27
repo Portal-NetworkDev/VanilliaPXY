@@ -210,7 +210,7 @@ export class CookieJar {
           entry.cookies.delete(oldestKey);
         }
       }
-      if (!cookie.httpOnly) mirrors.push(this.mirrorCookie(cookie, now));
+      mirrors.push(this.mirrorCookie(cookie, now));
     }
     return mirrors;
   }
@@ -218,6 +218,8 @@ export class CookieJar {
   mirrorCookie(cookie, now) {
     const scopedName = cookie.name + MIRROR_MARKER + cookie.domain;
     let line = scopedName + "=" + cookie.value + "; Path=/; SameSite=Lax";
+    if (cookie.httpOnly) line += "; HttpOnly";
+    if (cookie.secure || /^__(?:Secure|Host)-/i.test(cookie.name)) line += "; Secure";
     if (Number.isFinite(cookie.expires)) {
       const remaining = Math.floor((cookie.expires - now) / 1000);
       line += "; Max-Age=" + (remaining > 0 ? Math.min(remaining, 34560000) : 0);

@@ -23,6 +23,19 @@ function memberName(node) {
   return null;
 }
 
+function isWriteTarget(node, parent) {
+  if (!parent) return false;
+  if (parent.type === "AssignmentExpression" && parent.left === node) return true;
+  if (parent.type === "AssignmentPattern" && parent.left === node) return true;
+  if (parent.type === "UpdateExpression" && parent.argument === node) return true;
+  if (parent.type === "UnaryExpression" && parent.operator === "delete" && parent.argument === node) return true;
+  if ((parent.type === "ForInStatement" || parent.type === "ForOfStatement") && parent.left === node) return true;
+  if (parent.type === "CallExpression" && parent.callee === node) return true;
+  if (parent.type === "NewExpression" && parent.callee === node) return true;
+  if (parent.type === "TaggedTemplateExpression" && parent.tag === node) return true;
+  return false;
+}
+
 function globalKind(node, refs) {
   if (!node) return null;
   if (node.type === "ChainExpression") return globalKind(node.expression, refs);
@@ -103,7 +116,21 @@ function transform(source, moduleMode) {
     if (node.type === "MemberExpression") {
       if (memberName(node) !== "location") return;
       const kind = globalKind(node.object, refs);
-      if (kind) memberEdits.push({ start: node.start, end: node.end, text: SHIMS[kind] });
+      if (kind) {
+        memberEdits.push({ start: node.start, end: node.end, text: SHIMS[kind] });
+        return;
+      }
+      if (!node.object || node.object.type === "Super") return;
+      const objectText = source.slice(node.object.start, node.object.end);
+      if (!objectText || objectText.includes("?.") || objectText.includes("location")) return;
+      if (parent && parent.type === "AssignmentExpression" && parent.operator === "=" && parent.left === node && !node.optional) {
+        const valueText = source.slice(parent.right.start, parent.right.end);
+        if (!valueText || valueText.includes("location")) return;
+        memberEdits.push({ start: parent.start, end: parent.end, text: "$vp$locSet((" + objectText + "), (" + valueText + "))" });
+        return;
+      }
+      if (node.optional || isWriteTarget(node, parent)) return;
+      memberEdits.push({ start: node.start, end: node.end, text: "$vp$locProp((" + objectText + "))" });
       return;
     }
     if (node.type !== "Identifier" || node.name !== "location") return;

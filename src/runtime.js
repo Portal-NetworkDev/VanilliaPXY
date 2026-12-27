@@ -383,6 +383,49 @@ function frameShim(getFrame) {
 var topShim = null;
 var parentShim = null;
 var openerShim = null;
+var locationPropCache = typeof WeakMap === "function" ? new WeakMap() : null;
+function locationShimForWindow(win) {
+  if (win === globalThis || win === window || win === self) return locationShim;
+  if (locationPropCache) {
+    var cached = locationPropCache.get(win);
+    if (cached) return cached;
+    var created = frameShim(function() { return win; });
+    locationPropCache.set(win, created);
+    return created;
+  }
+  return frameShim(function() { return win; });
+}
+function locationProp(obj) {
+  if (obj != null) {
+    try {
+      if (obj === globalThis || obj === window || obj === self) return locationShim;
+      if (typeof Document !== "undefined" && obj instanceof Document) return obj === document ? locationShim : obj.defaultView ? locationShimForWindow(obj.defaultView) : locationShim;
+      if (typeof Window !== "undefined" && obj instanceof Window) return locationShimForWindow(obj);
+    } catch (e) {}
+  }
+  return obj.location;
+}
+function locationSet(obj, value) {
+  if (obj != null) {
+    try {
+      if (obj === globalThis || obj === window || obj === self) {
+        locationShim.href = value;
+        return;
+      }
+      if (typeof Document !== "undefined" && obj instanceof Document) {
+        (obj === document ? locationShim : obj.defaultView ? locationShimForWindow(obj.defaultView) : locationShim).href = value;
+        return;
+      }
+      if (typeof Window !== "undefined" && obj instanceof Window) {
+        locationShimForWindow(obj).href = value;
+        return;
+      }
+    } catch (e) {}
+  }
+  obj.location = value;
+}
+replaceGlobal("$vp$locProp", locationProp);
+replaceGlobal("$vp$locSet", locationSet);
 function defineAccessor(name, getter, setter) {
   try {
     Object.defineProperty(globalThis, name, { configurable: true, enumerable: false, get: getter, set: setter });
@@ -1578,6 +1621,21 @@ const workerRuntimeTemplate = String.raw`
     Object.defineProperty(globalThis, "$vp$topLoc", { configurable: true, enumerable: false, get: function() { return locationShim; }, set: function() {} });
     Object.defineProperty(globalThis, "$vp$parentLoc", { configurable: true, enumerable: false, get: function() { return locationShim; }, set: function() {} });
     Object.defineProperty(globalThis, "$vp$openerLoc", { configurable: true, enumerable: false, get: function() { return locationShim; }, set: function() {} });
+  } catch (e) {}
+  function locationProp(obj) {
+    if (obj === globalThis || obj === self) return locationShim;
+    return obj.location;
+  }
+  function locationSet(obj, value) {
+    if (obj === globalThis || obj === self) {
+      locationShim.href = value;
+      return;
+    }
+    obj.location = value;
+  }
+  try {
+    Object.defineProperty(globalThis, "$vp$locProp", { configurable: true, enumerable: false, writable: true, value: locationProp });
+    Object.defineProperty(globalThis, "$vp$locSet", { configurable: true, enumerable: false, writable: true, value: locationSet });
   } catch (e) {}
 
   var nativeFetch = typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null;
