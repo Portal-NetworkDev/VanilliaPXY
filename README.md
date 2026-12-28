@@ -13,7 +13,7 @@ Working account support (known and tested)
 
 Planned or half working account support
 
-* Discord
+* Discord (do not attempt atm)
 * Roblox
 * And more
 
