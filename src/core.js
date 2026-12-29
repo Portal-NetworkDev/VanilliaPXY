@@ -183,6 +183,20 @@ function translateHeaders(pairs, { target, prefix, rewritten, dropBody }) {
   return out;
 }
 
+function configuredUserAgent(headers) {
+  const raw = headerText(headers || {}, "cookie");
+  for (const part of String(raw).split(";")) {
+    const index = part.indexOf("=");
+    if (index < 0 || part.slice(0, index).trim() !== "alasis_ua") continue;
+    try {
+      const value = decodeURIComponent(part.slice(index + 1).trim());
+      if (value.length > 512 || /[\\r\\n\\0]/.test(value)) return "";
+      return value;
+    } catch { return ""; }
+  }
+  return "";
+}
+
 function appendUniqueHeader(headers, name, value) {
   for (let i = 0; i < headers.length; i++) {
     if (headers[i][0] === name) {
@@ -298,6 +312,8 @@ export function createProxy(options = {}) {
     const sessionCookie = sessionHeader(request, session);
     const cookieHeader = jar.cookieHeader(session.id, target, session.raw);
     const upstreamHeaders = buildUpstreamHeaders(headers, target, { cookie: cookieHeader, proxyOrigin, prefix, mount, pageUrl: jar.getLastPage(session.id) || "" });
+    const forcedUserAgent = configuredUserAgent(headers);
+    if (forcedUserAgent) upstreamHeaders["user-agent"] = forcedUserAgent;
     let body = null;
     if (method !== "GET" && method !== "HEAD" && request.body) {
       body = request.body;
