@@ -110,6 +110,19 @@ const mount = proxy.mount;
 const prefix = proxy.prefix;
 const validation = proxy.validation;
 
+function configuredUserAgent(headers) {
+  const raw = String(headers.cookie || "");
+  for (const part of raw.split(";")) {
+    const index = part.indexOf("=");
+    if (index < 0 || part.slice(0, index).trim() !== "alasis_ua") continue;
+    try {
+      const value = decodeURIComponent(part.slice(index + 1).trim());
+      return value.length <= 512 && !/[\\r\\n\\0]/.test(value) ? value : "";
+    } catch { return ""; }
+  }
+  return "";
+}
+
 function normalizeHeaders(nodeHeaders) {
   const headers = {};
   for (const key of Object.keys(nodeHeaders)) {
@@ -253,6 +266,8 @@ async function handleWebSocket(req, socket, head) {
   const host = String(req.headers["x-forwarded-host"] || req.headers.host || "localhost").split(",")[0].trim();
   const proxyOrigin = protocol + "://" + host;
   const upstreamHeaders = buildUpstreamHeaders(normalizeHeaders(req.headers), httpTarget, { cookie, proxyOrigin, prefix, mount });
+  const forcedUserAgent = configuredUserAgent(req.headers);
+  if (forcedUserAgent) upstreamHeaders["user-agent"] = forcedUserAgent;
   for (const key of Object.keys(upstreamHeaders)) if (key.startsWith("sec-websocket-")) delete upstreamHeaders[key];
 
   const protocolHeader = req.headers["sec-websocket-protocol"];
