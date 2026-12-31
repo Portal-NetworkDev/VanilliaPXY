@@ -380,11 +380,9 @@ function frameShim(getFrame) {
   return shim;
 }
 
-var topShim = null;
-var parentShim = null;
-var openerShim = null;
 var locationPropCache = typeof WeakMap === "function" ? new WeakMap() : null;
 function locationShimForWindow(win) {
+  if (viewTargets) win = viewTargets.get(win) || win;
   if (win === globalThis || win === window || win === self) return locationShim;
   if (locationPropCache) {
     var cached = locationPropCache.get(win);
@@ -399,6 +397,7 @@ function locationProp(obj) {
   if (obj != null) {
     try {
       if (obj === globalThis || obj === window || obj === self) return locationShim;
+      if (viewTargets && viewTargets.has(obj)) return locationShimForWindow(obj);
       if (typeof Document !== "undefined" && obj instanceof Document) return obj === document ? locationShim : obj.defaultView ? locationShimForWindow(obj.defaultView) : locationShim;
       if (typeof Window !== "undefined" && obj instanceof Window) return locationShimForWindow(obj);
     } catch (e) {}
@@ -410,6 +409,10 @@ function locationSet(obj, value) {
     try {
       if (obj === globalThis || obj === window || obj === self) {
         locationShim.href = value;
+        return;
+      }
+      if (viewTargets && viewTargets.has(obj)) {
+        locationShimForWindow(obj).href = value;
         return;
       }
       if (typeof Document !== "undefined" && obj instanceof Document) {
@@ -431,10 +434,42 @@ function defineAccessor(name, getter, setter) {
     Object.defineProperty(globalThis, name, { configurable: true, enumerable: false, get: getter, set: setter });
   } catch (e) {}
 }
+function isSelfWindow(win) {
+  try {
+    return win === globalThis || win === window || win === self;
+  } catch (e) {
+    return false;
+  }
+}
+function topLocation() {
+  var win = null;
+  try { win = top; } catch (e) {}
+  if (!win) return null;
+  if (isSelfWindow(win)) return locationShim;
+  return locationShimForWindow(win);
+}
+function parentLocation() {
+  var win = null;
+  try { win = parent; } catch (e) {}
+  if (!win) return null;
+  if (isSelfWindow(win)) return locationShim;
+  return locationShimForWindow(win);
+}
+function openerLocation() {
+  var win = null;
+  try { win = opener; } catch (e) {}
+  if (!win) return null;
+  if (isSelfWindow(win)) return locationShim;
+  return locationShimForWindow(win);
+}
+function navigateLocation(shim, value) {
+  if (!shim) throw new TypeError("Cannot set properties of null (setting 'location')");
+  shim.href = value;
+}
 defineAccessor("$vp$loc", function() { return locationShim; }, function(value) { locationShim.href = value; });
-defineAccessor("$vp$topLoc", function() { if (!topShim) topShim = frameShim(function() { return top; }); return topShim; }, function(value) { if (!topShim) topShim = frameShim(function() { return top; }); topShim.href = value; });
-defineAccessor("$vp$parentLoc", function() { if (!parentShim) parentShim = frameShim(function() { return parent; }); return parentShim; }, function(value) { if (!parentShim) parentShim = frameShim(function() { return parent; }); parentShim.href = value; });
-defineAccessor("$vp$openerLoc", function() { if (!openerShim) openerShim = frameShim(function() { return opener; }); return openerShim; }, function(value) { if (!openerShim) openerShim = frameShim(function() { return opener; }); openerShim.href = value; });
+defineAccessor("$vp$topLoc", topLocation, function(value) { navigateLocation(topLocation(), value); });
+defineAccessor("$vp$parentLoc", parentLocation, function(value) { navigateLocation(parentLocation(), value); });
+defineAccessor("$vp$openerLoc", openerLocation, function(value) { navigateLocation(openerLocation(), value); });
 
 var cookieDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
 if (cookieDescriptor && cookieDescriptor.get && cookieDescriptor.set && cookieDescriptor.configurable) {
@@ -1268,6 +1303,7 @@ function makePostMessageFor(target, senderId, senderOriginValue) {
   };
 }
 var views = new Map();
+var viewTargets = typeof WeakMap === "function" ? new WeakMap() : null;
 var parentView = null;
 function getView(rawWin) {
   if (!rawWin || rawWin === window) return rawWin;
@@ -1292,6 +1328,7 @@ function getView(rawWin) {
     set: function(target, prop, value) { try { return Reflect.set(target, prop, value, target); } catch (e) { return false; } }
   });
   views.set(rawWin, view);
+  if (viewTargets) viewTargets.set(view, rawWin);
   return view;
 }
 function resolveSource(id) {
