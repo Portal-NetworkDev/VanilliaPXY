@@ -386,7 +386,7 @@ export function createProxy(options = {}) {
     }
 
     try {
-      const rewriteLimit = kind === "js" ? Math.min(maxRewriteSize, 512 * 1024) : maxRewriteSize;
+      const rewriteLimit = kind === "js" ? Math.min(maxRewriteSize, 2 * 1024 * 1024) : maxRewriteSize;
       const rawBytes = await readAll(upstreamResponse.body, rewriteLimit);
       if (rawBytes?.passthrough) {
         clearTimeout(timer);

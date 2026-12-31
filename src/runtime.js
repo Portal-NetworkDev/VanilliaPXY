@@ -279,11 +279,52 @@ function unproxyCss(value) {
 }
 
 function replaceGlobal(name, value) {
+  var hidden = name.indexOf("$vp$") === 0;
   try { globalThis[name] = value; } catch (e) {}
   try {
     var desc = Object.getOwnPropertyDescriptor(globalThis, name);
-    if (!desc || desc.value !== value) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: value });
+    if (!desc || desc.value !== value || (hidden && desc.enumerable)) Object.defineProperty(globalThis, name, { configurable: true, writable: true, enumerable: false, value: value });
   } catch (e) {}
+}
+
+function locationBase() {
+  try { if (typeof Location !== "undefined" && Location.prototype) return Location.prototype; } catch (e) {}
+  return Object.prototype;
+}
+function defineLocationValueOf(shim) {
+  try { Object.defineProperty(shim, "valueOf", { value: function() { return shim; }, enumerable: false, writable: false, configurable: false }); } catch (e) {}
+  try {
+    if (typeof Location === "undefined" || !Location.prototype || Object.getPrototypeOf(shim) !== Location.prototype) Object.defineProperty(shim, Symbol.toStringTag, { configurable: true, value: "Location" });
+  } catch (e) {}
+}
+function emptyAncestorOrigins() {
+  var proto = { contains: function() { return false; }, item: function() { return null; } };
+  try {
+    Object.defineProperty(proto, "length", { configurable: true, enumerable: false, get: function() { return 0; } });
+    Object.defineProperty(proto, "constructor", { configurable: true, writable: true, enumerable: false, value: Object });
+    Object.defineProperty(proto, Symbol.toStringTag, { configurable: true, value: "DOMStringList" });
+  } catch (e) {}
+  return Object.create(proto);
+}
+function defineLocationAncestorOrigins(shim, getList) {
+  var fallback = null;
+  try {
+    Object.defineProperty(shim, "ancestorOrigins", {
+      enumerable: true,
+      configurable: false,
+      get: function() {
+        try {
+          var list = getList && getList();
+          if (list) return list;
+        } catch (e) {}
+        if (!fallback) fallback = emptyAncestorOrigins();
+        return fallback;
+      }
+    });
+  } catch (e) {}
+}
+function defineLocationMethod(shim, name, fn) {
+  try { Object.defineProperty(shim, name, { value: fn, enumerable: true, writable: false, configurable: false }); } catch (e) { try { shim[name] = fn; } catch (e2) {} }
 }
 
 var locationShim = (function() {
@@ -302,34 +343,37 @@ var locationShim = (function() {
     var target = String(toProxy(s, current().href));
     if (replace) location.replace(target); else location.assign(target);
   }
-  var shim = {};
+  var shim = Object.create(locationBase());
+  defineLocationValueOf(shim);
+  defineLocationAncestorOrigins(shim, function() { return location.ancestorOrigins; });
   for (var i = 0; i < props.length; i++) {
     (function(prop) {
-      Object.defineProperty(shim, prop, {
-        enumerable: true,
-        configurable: true,
-        get: function() { return current()[prop]; },
-        set: function(value) {
-          if (prop === "origin") return;
-          if (prop === "href") { go(value, false); return; }
-          if (prop === "hash") {
-            var h = String(value);
-            if (h && h.charAt(0) !== "#") h = "#" + h;
-            location.assign(h);
-            return;
+      try {
+        Object.defineProperty(shim, prop, {
+          enumerable: true,
+          configurable: false,
+          get: function() { return current()[prop]; },
+          set: function(value) {
+            if (prop === "origin") return;
+            if (prop === "href") { go(value, false); return; }
+            if (prop === "hash") {
+              var h = String(value);
+              if (h && h.charAt(0) !== "#") h = "#" + h;
+              location.assign(h);
+              return;
+            }
+            var url = current();
+            url[prop] = String(value);
+            go(url.href, false);
           }
-          var url = current();
-          url[prop] = String(value);
-          go(url.href, false);
-        }
-      });
+        });
+      } catch (e) {}
     })(props[i]);
   }
-  shim.assign = function(value) { go(value, false); };
-  shim.replace = function(value) { go(value, true); };
-  shim.reload = function() { location.reload(); };
-  shim.toString = function() { return current().href; };
-  shim.valueOf = function() { return current().href; };
+  defineLocationMethod(shim, "assign", function(value) { go(value, false); });
+  defineLocationMethod(shim, "reload", function() { location.reload(); });
+  defineLocationMethod(shim, "replace", function(value) { go(value, true); });
+  defineLocationMethod(shim, "toString", function() { return current().href; });
   return shim;
 })();
 
@@ -354,29 +398,32 @@ function frameShim(getFrame) {
     } catch (e) {}
     if (replace) location.replace(target); else location.assign(target);
   }
-  var shim = {};
+  var shim = Object.create(locationBase());
+  defineLocationValueOf(shim);
+  defineLocationAncestorOrigins(shim, function() { var frame = currentFrame(); return frame && frame.location ? frame.location.ancestorOrigins : null; });
   var props = ["href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash"];
   for (var i = 0; i < props.length; i++) {
     (function(prop) {
-      Object.defineProperty(shim, prop, {
-        enumerable: true,
-        configurable: true,
-        get: function() { return current()[prop]; },
-        set: function(value) {
-          if (prop === "origin") return;
-          if (prop === "href") { go(value, false); return; }
-          var url = current();
-          url[prop] = String(value);
-          go(url.href, false);
-        }
-      });
+      try {
+        Object.defineProperty(shim, prop, {
+          enumerable: true,
+          configurable: false,
+          get: function() { return current()[prop]; },
+          set: function(value) {
+            if (prop === "origin") return;
+            if (prop === "href") { go(value, false); return; }
+            var url = current();
+            url[prop] = String(value);
+            go(url.href, false);
+          }
+        });
+      } catch (e) {}
     })(props[i]);
   }
-  shim.assign = function(value) { go(value, false); };
-  shim.replace = function(value) { go(value, true); };
-  shim.reload = function() { var frame = currentFrame(); try { if (frame) frame.location.reload(); } catch (e) {} };
-  shim.toString = function() { return current().href; };
-  shim.valueOf = function() { return current().href; };
+  defineLocationMethod(shim, "assign", function(value) { go(value, false); });
+  defineLocationMethod(shim, "reload", function() { var frame = currentFrame(); try { if (frame) frame.location.reload(); } catch (e) {} });
+  defineLocationMethod(shim, "replace", function(value) { go(value, true); });
+  defineLocationMethod(shim, "toString", function() { return current().href; });
   return shim;
 }
 
@@ -1617,8 +1664,12 @@ const workerRuntimeTemplate = String.raw`
     } catch (e) {}
     return null;
   }
+  function workerLocationBase() {
+    try { if (self.location) return Object.getPrototypeOf(self.location); } catch (e) {}
+    return Object.prototype;
+  }
   function createLocationShim(getHref) {
-    var shim = {};
+    var shim = Object.create(workerLocationBase());
     var props = ["href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash"];
     function current() {
       var href = getHref();
@@ -1627,19 +1678,20 @@ const workerRuntimeTemplate = String.raw`
     }
     for (var i = 0; i < props.length; i++) {
       (function(prop) {
-        Object.defineProperty(shim, prop, {
-          enumerable: true,
-          configurable: true,
-          get: function() { return current()[prop]; },
-          set: function() {}
-        });
+        try {
+          Object.defineProperty(shim, prop, {
+            enumerable: true,
+            configurable: false,
+            get: function() { return current()[prop]; },
+            set: function() {}
+          });
+        } catch (e) {}
       })(props[i]);
     }
-    shim.assign = function() {};
-    shim.replace = function() {};
-    shim.reload = function() {};
-    shim.toString = function() { return current().href; };
-    shim.valueOf = function() { return current().href; };
+    var methods = { assign: function() {}, reload: function() {}, replace: function() {}, toString: function() { return current().href; } };
+    for (var name in methods) {
+      try { Object.defineProperty(shim, name, { value: methods[name], enumerable: true, writable: false, configurable: false }); } catch (e) {}
+    }
     return shim;
   }
   var locationShim = createLocationShim(function() { return self.location.href; });
